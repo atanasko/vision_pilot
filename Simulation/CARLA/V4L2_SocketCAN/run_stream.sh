@@ -5,7 +5,9 @@
 # Usage: ./run_stream.sh [config_carla.py args...]
 #   e.g. ./run_stream.sh -m Town04_Opt --no-autopilot
 # Env:   CARLA_PORT (2000), STREAM_PORT (5000), HERO (hero), CAMERA (main_cam),
-#        WAIT_SECS (180, max wait for the hero; map loads can be slow), PYTHON (python3)
+#        WAIT_SECS (180, max wait for the hero; map loads can be slow), PYTHON (python3),
+#        CAN_CHANNEL (vcan0; carla_can_bridge.py starts only if this interface exists,
+#        see can_bridge.sh)
 #
 # View:  gst-launch-1.0 tcpclientsrc host=<carla-host> port=5000 ! multipartdemux \
 #          ! jpegdec ! videoconvert ! autovideosink sync=false
@@ -24,15 +26,17 @@ HERO="${HERO:-hero}"
 CAMERA="${CAMERA:-main_cam}"
 WAIT_SECS="${WAIT_SECS:-180}"
 PYTHON="${PYTHON:-python3}"
+CAN_CHANNEL="${CAN_CHANNEL:-vcan0}"
 
 config_pid=""
 streamer_pid=""
+can_pid=""
 
 cleanup() {
     trap - INT TERM EXIT
     # SIGINT, never SIGKILL: config_carla.py destroys its actors and restores async mode.
-    # The streamer goes first so it stops listening before its camera is destroyed.
-    for pid in "$streamer_pid" "$config_pid"; do
+    # The CAN bridge and streamer go first, before their hero/camera are destroyed.
+    for pid in "$can_pid" "$streamer_pid" "$config_pid"; do
         if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
             kill -INT "$pid" 2>/dev/null || true
             wait "$pid" 2>/dev/null || true
@@ -80,6 +84,15 @@ echo "[run_stream] starting streamer on tcp/$STREAM_PORT"
     --hero "$HERO" --camera "$CAMERA" &
 streamer_pid=$!
 
+if ip link show "$CAN_CHANNEL" >/dev/null 2>&1; then
+    echo "[run_stream] starting CAN bridge on $CAN_CHANNEL"
+    "$PYTHON" carla_can_bridge.py --carla-port "$CARLA_PORT" --hero "$HERO" \
+        --channel "$CAN_CHANNEL" &
+    can_pid=$!
+else
+    echo "[run_stream] $CAN_CHANNEL not found; CAN bridge not started (run can_bridge.sh first)" >&2
+fi
+
 # Exit (and clean up the other one) as soon as either process stops.
-wait -n "$config_pid" "$streamer_pid" || true
+wait -n "$config_pid" "$streamer_pid" ${can_pid:+"$can_pid"} || true
 echo "[run_stream] a process exited, shutting down"
